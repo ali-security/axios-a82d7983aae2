@@ -4,7 +4,7 @@ import assert from 'assert';
 import http from 'http';
 import stream from 'stream';
 import axios from '../../../index.js';
-import estimate from '../../../lib/helpers/estimateDataURLDecodedBytes.js';
+import { estimateDataURLBufferAllocation as estimate } from '../../../lib/helpers/estimateDataURLDecodedBytes.js';
 
 async function withUploadServer(run) {
   var received = [];
@@ -206,5 +206,12 @@ describe('encoded body length', function () {
         }
       );
     });
+  });
+
+  it('keeps the raw base64 Allocation estimate for non-ASCII URL text', async function () {
+    var url = 'data:text/plain;base64,TQ==é';
+    assert.strictEqual(estimate(url), 3);
+    var response = await axios.get(url, { maxContentLength: 3 });
+    assert.deepStrictEqual(response.data, Buffer.from('M'));
   });
 });

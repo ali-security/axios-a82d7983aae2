@@ -1,23 +1,28 @@
 import { describe, it } from 'vitest';
 import assert from 'assert';
-import estimateDataURLDecodedBytes from '../../lib/helpers/estimateDataURLDecodedBytes.js';
+import estimateDataURLDecodedBytes, {
+  estimateDataURLBufferAllocation,
+} from '../../lib/helpers/estimateDataURLDecodedBytes.js';
 
 describe('estimateDataURLDecodedBytes', () => {
   it('should return 0 for non-data URLs', () => {
     assert.strictEqual(estimateDataURLDecodedBytes('http://example.com'), 0);
   });
 
-  it('should follow the protocol case rules of the decoder', () => {
+  it('should follow the protocol case rules of each decoder', () => {
     ['DATA:', 'DaTa:'].forEach((scheme) => {
-      assert.strictEqual(estimateDataURLDecodedBytes(scheme + 'text/plain,payload'), 0);
+      assert.strictEqual(estimateDataURLDecodedBytes(scheme + 'text/plain,payload'), 7);
+      assert.strictEqual(estimateDataURLBufferAllocation(scheme + 'text/plain,payload'), 0);
     });
-    assert.strictEqual(estimateDataURLDecodedBytes('data:text/plain,payload'), 7);
+    assert.strictEqual(estimateDataURLBufferAllocation('data:text/plain,payload'), 7);
   });
 
   it('should only treat a trailing base64 parameter as an encoding', () => {
     assert.strictEqual(estimateDataURLDecodedBytes('data:text/plain;BASE64=x;,abcd'), 4);
     assert.strictEqual(estimateDataURLDecodedBytes('data:text/plain;base64note=x;,abcd'), 4);
-    assert.strictEqual(estimateDataURLDecodedBytes('data:text/plain;BASE64,abcd'), 4);
+    // Native Fetch matches the base64 marker case-insensitively; fromDataURI does not.
+    assert.strictEqual(estimateDataURLDecodedBytes('data:text/plain;BASE64,abcd'), 3);
+    assert.strictEqual(estimateDataURLBufferAllocation('data:text/plain;BASE64,abcd'), 4);
     assert.strictEqual(estimateDataURLDecodedBytes('data:text/plain;base64,YWJjZA=='), 4);
   });
 
@@ -60,5 +65,55 @@ describe('estimateDataURLDecodedBytes', () => {
   it('should handle base64 with %3D padding', () => {
     const url = 'data:text/plain;base64,TQ%3D%3D';
     assert.strictEqual(estimateDataURLDecodedBytes(url), 1);
+  });
+
+  it('should ignore URL fragments when estimating a Fetch payload', () => {
+    const url = 'data:text/plain;base64,TQ==#' + 'x'.repeat(4096);
+
+    assert.strictEqual(estimateDataURLDecodedBytes(url), 1);
+  });
+
+  it('should include the remainder after percent-decoding a Fetch base64 body', () => {
+    const body = 'QQ' + '%41'.repeat(4000);
+    const url = 'data:application/octet-stream;base64,' + body;
+
+    assert.strictEqual(estimateDataURLDecodedBytes(url), 3001);
+  });
+
+  it('should estimate the raw Buffer allocation for percent-embedded base64', () => {
+    const body = 'QQ' + '%41'.repeat(4000);
+    const url = 'data:application/octet-stream;base64,' + body;
+
+    assert.strictEqual(estimateDataURLBufferAllocation(url), Buffer.byteLength(body, 'base64'));
+    assert.ok(estimateDataURLBufferAllocation(url) > Buffer.from(body, 'base64').length);
+  });
+
+  it('should include ignored input after padding in the raw Buffer allocation', () => {
+    const body = 'TQ==' + '%'.repeat(4096);
+    const url = 'data:application/octet-stream;base64,' + body;
+
+    assert.strictEqual(estimateDataURLBufferAllocation(url), Buffer.byteLength(body, 'base64'));
+    assert.ok(estimateDataURLBufferAllocation(url) > Buffer.from(body, 'base64').length);
+  });
+
+  it('should include fragments in the raw Buffer allocation', () => {
+    const body = 'TQ==#' + 'x'.repeat(4096);
+    const url = 'data:application/octet-stream;base64,' + body;
+
+    assert.strictEqual(estimateDataURLBufferAllocation(url), Buffer.byteLength(body, 'base64'));
+  });
+
+  it('should not mistake a form feed after the base64 marker', () => {
+    assert.strictEqual(estimateDataURLDecodedBytes('data:text/plain;base64\f,AAAA'), 4);
+    assert.strictEqual(estimateDataURLDecodedBytes('data:text/plain;base64\u0000,AAAA'), 4);
+    assert.strictEqual(estimateDataURLDecodedBytes('data:text/plain;base64é,AAAA'), 4);
+  });
+
+  it('should count a trailing lone surrogate as the replacement character', () => {
+    assert.strictEqual(estimateDataURLDecodedBytes('data:text/plain,\uD800'), 3);
+  });
+
+  it('should keep the raw Buffer estimate for the HTTP adapter', () => {
+    assert.strictEqual(estimateDataURLBufferAllocation('data:text/plain;base64,TQ==é'), 3);
   });
 });

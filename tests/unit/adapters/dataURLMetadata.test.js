@@ -1,7 +1,7 @@
 import { describe, it } from 'vitest';
 import assert from 'assert';
 import axios from '../../../index.js';
-import estimate from '../../../lib/helpers/estimateDataURLDecodedBytes.js';
+import { estimateDataURLBufferAllocation as estimate } from '../../../lib/helpers/estimateDataURLDecodedBytes.js';
 import fromDataURI from '../../../lib/helpers/fromDataURI.js';
 
 function TestBlob(parts) {

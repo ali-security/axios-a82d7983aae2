@@ -3,6 +3,7 @@ import platform from '../../lib/platform/index.js';
 import axios from '../../index.js';
 import createMultipartBody from '../../lib/core/createMultipartBody.js';
 import formDataToBlob from '../../lib/helpers/formDataToBlob.js';
+import estimateDataURLDecodedBytes from '../../lib/helpers/estimateDataURLDecodedBytes.js';
 
 export default function formBodyLengthCases() {
   describe('fetch multipart body length', () => {
@@ -487,6 +488,104 @@ export default function formBodyLengthCases() {
         },
       });
       expect(response.data).toBe('ok');
+    });
+  });
+
+  describe('fetch data URL byte estimates', () => {
+    ['base64=x', 'BASE64=x', 'base64note=x', 'base64;note=x'].forEach((metadata) => {
+      it('counts ' + metadata + ' as an ordinary text parameter', async () => {
+        const url = 'data:text/plain;' + metadata + ',abcd';
+        expect(estimateDataURLDecodedBytes(url)).toBe(4);
+        let calls = 0;
+        await expect(
+          axios.get(url, {
+            adapter: 'fetch',
+            maxContentLength: 3,
+            env: {
+              fetch() {
+                calls++;
+                return Promise.resolve(new Response('unexpected'));
+              },
+            },
+          })
+        ).rejects.toMatchObject({ code: 'ERR_BAD_RESPONSE' });
+        expect(calls).toBe(0);
+        expect((await axios.get(url, { adapter: 'fetch', maxContentLength: 4 })).data).toBe('abcd');
+      });
+    });
+    ['\t', '\n', '\r', ' \t\r\n '].forEach((whitespace) => {
+      it('handles URL preprocessing before base64 for ' + JSON.stringify(whitespace), async () => {
+        const url = 'data:text/plain;' + whitespace + 'base64,TQ==';
+        // URL runtimes either remove these characters or percent-encode them.
+        // Match the resulting native Fetch body in either case.
+        const nativeBody = await (await fetch(url)).text();
+        expect(['M', 'TQ==']).toContain(nativeBody);
+        expect(estimateDataURLDecodedBytes(new URL(url).href)).toBe(nativeBody.length);
+        expect(
+          (await axios.get(url, { adapter: 'fetch', maxContentLength: nativeBody.length })).data
+        ).toBe(nativeBody);
+        await expect(
+          axios.get(url, { adapter: 'fetch', maxContentLength: nativeBody.length - 1 })
+        ).rejects.toMatchObject({ code: 'ERR_BAD_RESPONSE' });
+      });
+    });
+
+    ['\f', '\v', '\u00a0'].forEach((whitespace) => {
+      it(
+        'keeps non-marker whitespace as MIME metadata for ' + JSON.stringify(whitespace),
+        async () => {
+          const url = 'data:text/plain;' + whitespace + 'base64,TQ==';
+          expect(estimateDataURLDecodedBytes(new URL(url).href)).toBe(4);
+          expect((await axios.get(url, { adapter: 'fetch', maxContentLength: 4 })).data).toBe(
+            'TQ=='
+          );
+          await expect(
+            axios.get(url, { adapter: 'fetch', maxContentLength: 1 })
+          ).rejects.toMatchObject({ code: 'ERR_BAD_RESPONSE' });
+        }
+      );
+    });
+
+    ['base64', 'BASE64', ' BaSe64 '].forEach((encoding) => {
+      it('preserves the native ' + encoding + ' encoding suffix', async () => {
+        const url = 'data:text/plain;' + encoding + ',TQ==';
+        expect(estimateDataURLDecodedBytes(url)).toBe(1);
+        expect((await axios.get(url, { adapter: 'fetch', maxContentLength: 1 })).data).toBe('M');
+      });
+    });
+
+    it('counts control characters before detecting the base64 marker', async () => {
+      const url = 'data:text/plain;base64\f,AAAA';
+      expect(estimateDataURLDecodedBytes(new URL(url).href)).toBe(4);
+      expect(estimateDataURLDecodedBytes(url)).toBe(4);
+
+      let calls = 0;
+      await expect(
+        axios.get(url, {
+          adapter: 'fetch',
+          maxContentLength: 3,
+          env: {
+            fetch() {
+              calls++;
+              return Promise.resolve(new Response('unexpected'));
+            },
+          },
+        })
+      ).rejects.toMatchObject({ code: 'ERR_BAD_RESPONSE' });
+      expect(calls).toBe(0);
+      expect((await axios.get(url, { adapter: 'fetch', maxContentLength: 4 })).data).toBe('AAAA');
+    });
+
+    it('handles a trailing lone surrogate without throwing', async () => {
+      const url = 'data:text/plain,\uD800';
+      expect(estimateDataURLDecodedBytes(url)).toBe(3);
+      expect(estimateDataURLDecodedBytes(new URL(url).href)).toBe(3);
+
+      const { data } = await axios.get(url, { adapter: 'fetch', maxContentLength: 3 });
+      expect(data).toBe('\uFFFD');
+      await expect(axios.get(url, { adapter: 'fetch', maxContentLength: 2 })).rejects.toMatchObject(
+        { code: 'ERR_BAD_RESPONSE' }
+      );
     });
   });
 }
